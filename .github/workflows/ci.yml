@@ -7,10 +7,15 @@ on:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.os }}
     strategy:
       matrix:
-        python-version: ["3.9", "3.11", "3.13"]
+        os: [ubuntu-latest]
+        python-version: ["3.11", "3.13"]
+        include:
+          # setup-python has no Python 3.9 build for Ubuntu 26.04 (ubuntu-latest).
+          - os: ubuntu-24.04
+            python-version: "3.9"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
