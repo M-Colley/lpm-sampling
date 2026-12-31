@@ -136,6 +136,17 @@ def test_high_latitude_is_not_stretched():
     assert 40.0 < km < 56.0, "one degree of longitude at 64N came out %.1f km" % km
 
 
+def test_spatial_balance_is_invariant_to_translation():
+    """Each endpoint owns two units even when the origin is far away."""
+    for offset in (0, 1_000_000_000):
+        points = [offset + x for x in (0, 1, 3, 4)]
+        # Either axis in isolation assigns three points to one endpoint.
+        xy = [(x + offset, y - offset) for x, y in ((0, 0), (4, 0), (4, 2), (5, 5))]
+        for chunk in (1, 3, 4):
+            assert LPM.spatial_balance([0.5] * 4, points, [0, 3], chunk=chunk) == 0.0
+            assert LPM.spatial_balance([0.5] * 4, xy, [0, 3], chunk=chunk) == 0.0
+
+
 def test_lpm_spreads_better_than_a_spatially_blind_design():
     """LPM must beat randomised systematic pps on Voronoi balance.
 

@@ -76,12 +76,15 @@ def spatial_balance(pi, coords, selected, *, chunk=4096):
     v = np.zeros(sel.size, dtype=float)
     for a in range(0, coords.shape[0], chunk):
         block = coords[a:a + chunk]
-        # squared Euclidean distance, block x selected
-        d2 = (
-            np.einsum("ij,ij->i", block, block)[:, None]
-            - 2.0 * block @ S.T
-            + np.einsum("ij,ij->i", S, S)[None, :]
-        )
+        # Subtract before squaring to preserve small distances far from the origin.
+        # Accumulate one coordinate at a time to keep memory O(chunk * n).
+        d2 = np.zeros((len(block), sel.size), dtype=float)
+        delta = np.empty_like(d2)
+        for axis in range(coords.shape[1]):
+            np.subtract.outer(block[:, axis], S[:, axis], out=delta)
+            np.square(delta, out=delta)
+            d2 += delta
         owner = np.argmin(d2, axis=1)
+        del d2, delta
         v += np.bincount(owner, weights=p[a:a + chunk], minlength=sel.size)
     return float(np.mean((v - 1.0) ** 2))
