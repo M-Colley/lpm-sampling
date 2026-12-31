@@ -36,6 +36,45 @@ def systematic_pps(pi, rng=None, return_mask=False):
 # --------------------------------------------------------------------------
 
 
+def _owners_dense(block, selected):
+    """Accumulate squared differences one axis at a time."""
+    if block.shape[1] == 0:
+        return np.zeros(len(block), dtype=np.intp)
+    # Subtract before squaring to preserve small distances far from the origin.
+    # Use the first axis as the accumulator and skip the scratch array in 1-D.
+    d2 = np.subtract.outer(block[:, 0], selected[:, 0])
+    np.square(d2, out=d2)
+    if block.shape[1] > 1:
+        delta = np.empty_like(d2)
+        for axis in range(1, block.shape[1]):
+            np.subtract.outer(block[:, axis], selected[:, axis], out=delta)
+            np.square(delta, out=delta)
+            d2 += delta
+    return np.argmin(d2, axis=1)
+
+
+def _can_skip_distances():
+    """Keep full comparisons for strict errors and custom NumPy handlers."""
+    errors = np.geterr()
+    return errors["over"] in ("warn", "ignore") and errors["under"] == "ignore"
+
+
+def _owners_1d(x, sites, first):
+    """Find the nearest site, breaking ties in selection order as argmin does."""
+    i = np.searchsorted(sites, x)
+    left = np.square(x - sites[i - 1])
+    right = np.square(x - sites[i])
+    best = np.minimum(left, right)
+
+    # Rounding can put several sites on the same side at the same distance.
+    # Distances are monotone on each side. Check one further site to detect
+    # such ties, then use the full comparison for the affected block.
+    if np.any(np.square(x - sites[i - 2]) == best) or np.any(np.square(x - sites[i + 1]) == best):
+        return None
+    a, b = first[i - 1], first[i]
+    return np.where(left == right, np.minimum(a, b), np.where(left < right, a, b))
+
+
 def spatial_balance(pi, coords, selected, *, chunk=4096):
     """Voronoi spatial balance B (Stevens & Olsen); lower is better.
 
@@ -73,18 +112,27 @@ def spatial_balance(pi, coords, selected, *, chunk=4096):
         return float("nan")
 
     S = coords[sel]
+    # Sorting pays off for large 1-D samples and sufficiently large blocks.
+    sites = None
+    if (
+        coords.shape[1] == 1
+        and sel.size >= 128
+        and min(chunk, len(coords)) >= 512
+        and _can_skip_distances()
+        and np.isfinite(S).all()
+    ):
+        sites, first = np.unique(S[:, 0], return_index=True)
+        # Two sentinels per side let edge rows use the same four lookups.
+        sites = np.concatenate(([-np.inf, -np.inf], sites, [np.inf, np.inf]))
+        first = np.concatenate(([0, 0], first, [0, 0]))
     v = np.zeros(sel.size, dtype=float)
     for a in range(0, coords.shape[0], chunk):
-        block = coords[a:a + chunk]
-        # Subtract before squaring to preserve small distances far from the origin.
-        # Accumulate one coordinate at a time to keep memory O(chunk * n).
-        d2 = np.zeros((len(block), sel.size), dtype=float)
-        delta = np.empty_like(d2)
-        for axis in range(coords.shape[1]):
-            np.subtract.outer(block[:, axis], S[:, axis], out=delta)
-            np.square(delta, out=delta)
-            d2 += delta
-        owner = np.argmin(d2, axis=1)
-        del d2, delta
-        v += np.bincount(owner, weights=p[a:a + chunk], minlength=sel.size)
+        end = a + chunk
+        block = coords[a:end]
+        owner = None
+        if sites is not None and np.isfinite(block).all():
+            owner = _owners_1d(block[:, 0], sites, first)
+        if owner is None:
+            owner = _owners_dense(block, S)
+        v += np.bincount(owner, weights=p[a:end], minlength=sel.size)
     return float(np.mean((v - 1.0) ** 2))
